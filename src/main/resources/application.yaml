@@ -1,0 +1,54 @@
+spring:
+  application:
+    name: tomato-live
+
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/tomato_live}
+    username: tomato
+    password: tomato_dev_password
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+        jdbc:
+          time_zone: UTC
+
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: tomato
+    password: tomato_dev_password
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+app:
+  jwt:
+    secret: ${JWT_SECRET}
+    expiration: 86400000
+
+  evaluation:
+    enabled: ${EVALUATION_ENABLED:true}
+
+  payment:
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:whsec_aiopen_r2_test}
+
+springdoc:
+  swagger-ui:
+    path: /docs
