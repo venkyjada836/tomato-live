@@ -251,7 +251,10 @@ class TomatoLiveIT {
             seen(world.riders, System.currentTimeMillis() - 61_000);
             String order = readyOrder(world, n);
             Thread.sleep(200);
-            seen(world.riders, System.currentTimeMillis());
+            // A real ping: the app may have already removed the silent riders' positions.
+            for (Actor rider : world.riders) {
+                ping(rider, lat, lng);
+            }
             inParallel(30, i -> {
                 dispatchService.dispatchOrder(UUID.fromString(order));
                 return null;
