@@ -12,6 +12,8 @@ public interface OrderAssignmentRepository
 
     boolean existsByOrderIdAndReleasedAtIsNull(UUID orderId);
 
+    Optional<OrderAssignment> findFirstByOrderIdOrderByAssignedAtDesc(UUID orderId);
+
     Optional<OrderAssignment> findFirstByOrderIdAndReleasedAtIsNullOrderByAssignedAtDesc(
             UUID orderId
     );

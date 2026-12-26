@@ -1,182 +1,125 @@
-
 package com.tomato.dispatch;
 
-import com.tomato.assignment.OrderAssignmentRepository;
-import com.tomato.order.Order;
-import com.tomato.order.OrderRepository;
-import com.tomato.restaurant.Restaurant;
-import com.tomato.restaurant.RestaurantRepository;
-import com.tomato.rider.Rider;
-import com.tomato.rider.RiderRepository;
-
-import org.springframework.data.geo.Circle;
-import org.springframework.data.geo.Distance;
-import org.springframework.data.geo.Metrics;
-import org.springframework.data.geo.Point;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import com.tomato.dispatch.DispatchRepository.Candidate;
+import com.tomato.dispatch.DispatchRepository.OrderForDispatch;
+import com.tomato.rider.NearbyRider;
+import com.tomato.rider.RiderLocationService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
+/** Offers one READY order to the best rider. Runs only in the queue worker. */
 @Service
 public class DispatchService {
 
-    private static final String RIDER_LOCATIONS_KEY = "riders:locations";
-    private static final double SEARCH_RADIUS_KM = 5.0;
+    private static final Logger log = LoggerFactory.getLogger(DispatchService.class);
 
-    private final OrderRepository orderRepository;
-    private final RestaurantRepository restaurantRepository;
-    private final RiderRepository riderRepository;
-    private final RiderOfferRepository riderOfferRepository;
-    private final OrderAssignmentRepository assignmentRepository;
-    private final DispatchJobRepository dispatchJobRepository;
-    private final StringRedisTemplate redisTemplate;
+    /** How much farther a rider already collecting on this route may be. */
+    private static final double SAME_ROUTE_BONUS_KM = 0.5;
+
+    /** A rider who let the order pass may see it again after this long, if nobody else took it. */
+    private static final Duration ASK_AGAIN_AFTER = Duration.ofSeconds(60);
+
+    private static final int RETRY_SECONDS = 2;
+
+    private final DispatchRepository repository;
+    private final RiderLocationService riderLocations;
+    private final double radiusKm;
+    private final double maxRadiusKm;
+    private final int offerTimeoutSeconds;
 
     public DispatchService(
-            OrderRepository orderRepository,
-            RestaurantRepository restaurantRepository,
-            RiderRepository riderRepository,
-            RiderOfferRepository riderOfferRepository,
-            OrderAssignmentRepository assignmentRepository,
-            DispatchJobRepository dispatchJobRepository,
-            StringRedisTemplate redisTemplate
+            DispatchRepository repository,
+            RiderLocationService riderLocations,
+            @Value("${app.dispatch.radius-km}") double radiusKm,
+            @Value("${app.dispatch.max-radius-km}") double maxRadiusKm,
+            @Value("${app.dispatch.offer-timeout-seconds}") int offerTimeoutSeconds
     ) {
-        this.orderRepository = orderRepository;
-        this.restaurantRepository = restaurantRepository;
-        this.riderRepository = riderRepository;
-        this.riderOfferRepository = riderOfferRepository;
-        this.assignmentRepository = assignmentRepository;
-        this.dispatchJobRepository = dispatchJobRepository;
-        this.redisTemplate = redisTemplate;
+        this.repository = repository;
+        this.riderLocations = riderLocations;
+        this.radiusKm = radiusKm;
+        this.maxRadiusKm = Math.max(radiusKm, maxRadiusKm);
+        this.offerTimeoutSeconds = offerTimeoutSeconds;
     }
 
     @Transactional
     public void dispatchOrder(UUID orderId) {
-
-        Order order = orderRepository.findById(orderId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException("Order not found"));
-
-        if (!"READY".equals(order.getStatus())) {
+        // Every other worker handling this order waits on this lock.
+        OrderForDispatch order = repository.lockOrder(orderId).orElse(null);
+        if (order == null) {
+            log.warn("Dispatch message for unknown order {}", orderId);
+            return;
+        }
+        if (!"READY".equals(order.status())
+                || repository.isAssigned(orderId)
+                || repository.hasPendingOffer(orderId)) {
             return;
         }
 
-        if (assignmentRepository.existsByOrderIdAndReleasedAtIsNull(
-                orderId)) {
-            return;
-        }
-
-        DispatchJob job = dispatchJobRepository.findByOrderId(orderId)
-                .orElseGet(() -> {
-                    DispatchJob newJob = new DispatchJob();
-                    newJob.setOrder(order);
-                    newJob.setStatus("PENDING");
-                    newJob.setAttempts(0);
-                    return newJob;
-                });
-
-        if ("ASSIGNED".equals(job.getStatus())) {
-            return;
-        }
-
-        if (riderOfferRepository.existsByOrderIdAndStatus(
-                orderId, "PENDING")) {
-            return;
-        }
-
-        job.setStatus("PENDING");
-        job.setAttempts(job.getAttempts() + 1);
-        dispatchJobRepository.save(job);
-
-        Restaurant restaurant = restaurantRepository
-                .findById(order.getRestaurantId())
-                .orElseThrow(() ->
-                        new IllegalArgumentException("Restaurant not found"));
-
-        Point restaurantLocation = new Point(
-                restaurant.getLongitude(),
-                restaurant.getLatitude()
-        );
-
-        var nearbyRiders = redisTemplate.opsForGeo().radius(
-                RIDER_LOCATIONS_KEY,
-                new Circle(
-                        restaurantLocation,
-                        new Distance(SEARCH_RADIUS_KM, Metrics.KILOMETERS)
-                )
-        );
-
-        if (nearbyRiders == null || nearbyRiders.getContent().isEmpty()) {
-            System.out.println(
-                    "No nearby riders found for order: " + orderId
-            );
-            return;
-        }
-
-        Set<UUID> previouslyOffered = new HashSet<>(
-                riderOfferRepository.findPreviouslyOfferedRiderIds(orderId)
-        );
-
-        OffsetDateTime activeSince =
-                OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(60);
-
-        Map<String, Rider> eligibleRiders = new HashMap<>();
-
-        for (Rider rider : riderRepository
-                .findByAvailableTrueAndLastSeenAtAfter(activeSince)) {
-
-            if (previouslyOffered.contains(rider.getId())) {
-                continue;
-            }
-
-            long activeAssignments =
-                    assignmentRepository.countByRiderIdAndReleasedAtIsNull(
-                            rider.getId()
-                    );
-
-            if (rider.getCapacity() != null
-                    && activeAssignments < rider.getCapacity()) {
-                eligibleRiders.put(rider.getId().toString(), rider);
+        List<Candidate> ranked = rank(order);
+        for (int i = 0; i < ranked.size(); i++) {
+            UUID riderId = ranked.get(i).riderId();
+            // Waiting is safe only while no other rider lock is held; after the
+            // first rider, busy ones are skipped so two workers cannot deadlock.
+            var load = repository.lockRider(riderId, i == 0);
+            if (load.isPresent() && load.get().hasRoom()) {
+                repository.createOffer(orderId, riderId, offerTimeoutSeconds);
+                repository.scheduleNextAttempt(orderId, offerTimeoutSeconds + 2);
+                log.info("Order {} offered to rider {}", orderId, riderId);
+                return;
             }
         }
+        repository.scheduleNextAttempt(orderId, RETRY_SECONDS);
+        log.debug("No free rider for order {} yet", orderId);
+    }
 
-        // Redis GEO returns riders ordered by distance.
-        for (var geoResult : nearbyRiders) {
-
-            String riderId = geoResult.getContent().getName();
-            Rider rider = eligibleRiders.get(riderId);
-
-            if (rider == null) {
-                continue;
-            }
-
-            OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-
-            RiderOffer offer = new RiderOffer();
-            offer.setOrder(order);
-            offer.setRider(rider);
-            offer.setStatus("PENDING");
-            offer.setExpiresAt(now.plusSeconds(30));
-
-            riderOfferRepository.save(offer);
-
-            System.out.println(
-                    "Offer created for rider " + rider.getId()
-                            + " and order " + orderId
-            );
-
-            return;
+    /** Free riders, best first: not yet asked, then nearest after the same-route bonus. */
+    private List<Candidate> rank(OrderForDispatch order) {
+        List<NearbyRider> nearby = riderLocations.findOnlineNear(
+                order.restaurantLat(), order.restaurantLng(), maxRadiusKm);
+        if (nearby.isEmpty()) {
+            return List.of();
         }
+        Map<UUID, Double> distance = new HashMap<>();
+        nearby.forEach(rider -> distance.put(rider.riderId(), rider.distanceKm()));
 
-        System.out.println(
-                "No new eligible riders available for order: " + orderId
-        );
+        List<Candidate> free = new ArrayList<>(repository.findCandidates(
+                order, nearby.stream().map(NearbyRider::riderId).toList()));
+        free.removeIf(candidate -> !candidate.hasRoom());
+
+        double radius = surgeRadius(order, free, distance);
+        OffsetDateTime askAgainBefore = OffsetDateTime.now().minus(ASK_AGAIN_AFTER);
+        free.removeIf(candidate -> distance.get(candidate.riderId()) > radius
+                || (candidate.lastOfferedAt() != null
+                        && candidate.lastOfferedAt().isAfter(askAgainBefore)));
+
+        free.sort(Comparator
+                .comparing((Candidate candidate) -> candidate.lastOfferedAt() != null)
+                .thenComparingDouble(candidate -> distance.get(candidate.riderId())
+                        - (candidate.onSameRoute() ? SAME_ROUTE_BONUS_KM : 0)));
+        return free;
+    }
+
+    /** When more orders wait here than riders are free, look farther, up to the maximum. */
+    private double surgeRadius(
+            OrderForDispatch order, List<Candidate> free, Map<UUID, Double> distance
+    ) {
+        long freeNearby = free.stream()
+                .filter(candidate -> distance.get(candidate.riderId()) <= radiusKm)
+                .count();
+        double pressure = repository.countWaitingNear(
+                order.restaurantLat(), order.restaurantLng()) / (double) Math.max(1, freeNearby);
+        return Math.min(maxRadiusKm, radiusKm * Math.max(1, pressure));
     }
 }

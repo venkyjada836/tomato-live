@@ -27,6 +27,13 @@ public class Order {
     @Column(nullable = false, length = 30)
     private String status;
 
+    @Column(name = "payment_status", nullable = false, length = 30)
+    private String paymentStatus = "PENDING";
+
+    // Fingerprint of the original request, to spot a reused Idempotency-Key.
+    @Column(name = "request_hash", length = 64)
+    private String requestHash;
+
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal total;
 
@@ -91,6 +98,22 @@ public class Order {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getPaymentStatus() {
+        return paymentStatus;
+    }
+
+    public void setPaymentStatus(String paymentStatus) {
+        this.paymentStatus = paymentStatus;
+    }
+
+    public String getRequestHash() {
+        return requestHash;
+    }
+
+    public void setRequestHash(String requestHash) {
+        this.requestHash = requestHash;
     }
 
     public BigDecimal getTotal() {

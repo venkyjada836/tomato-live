@@ -1,8 +1,11 @@
-
 package com.tomato.payment;
 
+import com.tomato.common.Errors;
 import com.tomato.order.Order;
+import com.tomato.order.OrderChangedEvent;
 import com.tomato.order.OrderRepository;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -13,107 +16,72 @@ public class PaymentService {
 
     private final PaymentRepository paymentRepository;
     private final OrderRepository orderRepository;
+    private final JdbcTemplate jdbc;
+    private final ApplicationEventPublisher eventPublisher;
 
     public PaymentService(
             PaymentRepository paymentRepository,
-            OrderRepository orderRepository
+            OrderRepository orderRepository,
+            JdbcTemplate jdbc,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.paymentRepository = paymentRepository;
         this.orderRepository = orderRepository;
+        this.jdbc = jdbc;
+        this.eventPublisher = eventPublisher;
     }
 
+    /** Returns what happened: processed, duplicate, already_paid, refund_pending or ignored. */
     @Transactional
-    public void processSuccessfulPayment(PaymentWebhookRequest request) {
-
-        if (request == null
-                || request.id() == null
-                || request.id().isBlank()
-                || request.type() == null
-                || request.data() == null
+    public String process(PaymentWebhookRequest request) {
+        if (request == null || request.type() == null
+                || request.id() == null || request.id().isBlank()
+                || request.id().length() > 255) {
+            throw Errors.badRequest("Invalid payment event");
+        }
+        if (!"payment.succeeded".equals(request.type())) {
+            // Acknowledged, so the provider does not keep resending it.
+            return "ignored";
+        }
+        if (request.data() == null
                 || request.data().order_id() == null
                 || request.data().amount() == null) {
-            throw new IllegalArgumentException(
-                    "Invalid payment event data"
-            );
+            throw Errors.badRequest("Invalid payment event data");
         }
 
-        if (!"payment.succeeded".equals(request.type())) {
-            throw new IllegalArgumentException(
-                    "Unsupported payment event type"
-            );
+        // The lock makes simultaneous events for one order run one by one.
+        Order order = orderRepository.findByIdForUpdate(request.data().order_id())
+                .orElseThrow(() -> Errors.notFound("Order not found"));
+
+        BigDecimal amount = request.data().amount();
+        if (amount.compareTo(order.getTotal()) != 0) {
+            throw Errors.badRequest("Payment amount does not match order total");
         }
 
-        if (request.data().amount().compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException(
-                    "Payment amount must be greater than zero"
-            );
+        // The primary key decides which delivery of an event counts.
+        int inserted = jdbc.update("""
+                INSERT INTO payment_events(event_id, order_id, amount)
+                VALUES (?, ?, ?) ON CONFLICT (event_id) DO NOTHING
+                """, request.id(), order.getId(), amount);
+        if (inserted == 0) {
+            return "duplicate";
         }
-
-        // Lock the order so simultaneous webhook requests
-        // for the same order are processed one at a time.
-        Order order = orderRepository.findByIdForUpdate(
-                request.data().order_id()
-        ).orElseThrow(() ->
-                new IllegalArgumentException("Order not found")
-        );
-
-        // Check for an already-processed provider event
-        // after acquiring the order lock.
-        var existingEvent = paymentRepository.findByProviderEventId(
-                request.id()
-        );
-
-        if (existingEvent.isPresent()) {
-
-            Payment existingPayment = existingEvent.get();
-
-            if (!existingPayment.getOrderId().equals(order.getId())
-                    || existingPayment.getAmount()
-                    .compareTo(request.data().amount()) != 0) {
-                throw new IllegalArgumentException(
-                        "Payment event data does not match the existing payment"
-                );
-            }
-
-            // Exact duplicate webhook: safely acknowledge it.
-            return;
-        }
-
-        // Prevent a second, different payment event from
-        // creating another payment for the same order.
-        var existingPayment = paymentRepository.findByOrderId(
-                order.getId()
-        );
-
-        if (existingPayment.isPresent()) {
-            throw new IllegalArgumentException(
-                    "Payment already exists for this order"
-            );
-        }
-
-        if (!"PAYMENT_PENDING".equals(order.getStatus())) {
-            throw new IllegalArgumentException(
-                    "Order is not waiting for payment"
-            );
-        }
-
-        BigDecimal receivedAmount = request.data().amount();
-
-        if (receivedAmount.compareTo(order.getTotal()) != 0) {
-            throw new IllegalArgumentException(
-                    "Payment amount does not match order total"
-            );
+        if (paymentRepository.findByOrderId(order.getId()).isPresent()) {
+            return "already_paid";
         }
 
         Payment payment = new Payment();
         payment.setOrderId(order.getId());
         payment.setProviderEventId(request.id());
-        payment.setAmount(receivedAmount);
+        payment.setAmount(amount);
         payment.setStatus("SUCCEEDED");
-
         paymentRepository.save(payment);
 
-        order.setStatus("PLACED");
+        // Money that arrives after a cancellation has to go back.
+        boolean cancelled = "CANCELLED".equals(order.getStatus());
+        order.setPaymentStatus(cancelled ? "REFUND_PENDING" : "PAID");
         orderRepository.save(order);
+        eventPublisher.publishEvent(new OrderChangedEvent(order.getId()));
+        return cancelled ? "refund_pending" : "processed";
     }
 }

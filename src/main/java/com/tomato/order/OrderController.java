@@ -1,12 +1,19 @@
-
 package com.tomato.order;
 
+import com.tomato.security.CurrentUser;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Locale;
 import java.util.UUID;
 
 @RestController
@@ -19,74 +26,41 @@ public class OrderController {
         this.orderService = orderService;
     }
 
+    /** A repeated Idempotency-Key returns the first order again, with the same 201. */
     @PostMapping
     public ResponseEntity<OrderResponse> createOrder(
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody CreateOrderRequest request,
             Authentication authentication
     ) {
-        UUID customerId = UUID.fromString(authentication.getName());
-
-        OrderResponse response = orderService.createOrder(
-                customerId,
+        return ResponseEntity.status(HttpStatus.CREATED).body(orderService.createOrder(
+                CurrentUser.of(authentication).id(),
                 idempotencyKey,
                 request
-        );
-
-        return ResponseEntity
-                .status(HttpStatus.CREATED)
-                .body(response);
+        ));
     }
 
     @PostMapping("/{orderId}/status")
     public ResponseEntity<OrderResponse> updateStatus(
-            @PathVariable UUID orderId,
+            @PathVariable("orderId") UUID orderId,
             @Valid @RequestBody UpdateOrderStatusRequest request,
             Authentication authentication
     ) {
-        String actorRole = authentication.getAuthorities()
-                .stream()
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "User role not found"
-                ))
-                .getAuthority()
-                .replace("ROLE_", "");
-
-        UUID actorId = UUID.fromString(authentication.getName());
-
-        OrderResponse response = orderService.updateStatus(
+        CurrentUser user = CurrentUser.of(authentication);
+        return ResponseEntity.ok(orderService.updateStatus(
                 orderId,
-                request.status().toUpperCase(),
-                actorRole,
-                actorId
-        );
-
-        return ResponseEntity.ok(response);
+                request.status().trim().toUpperCase(Locale.ROOT),
+                user.role(),
+                user.id()
+        ));
     }
 
     @GetMapping("/{orderId}")
     public ResponseEntity<OrderResponse> getOrder(
-            @PathVariable UUID orderId,
+            @PathVariable("orderId") UUID orderId,
             Authentication authentication
     ) {
-        String actorRole = authentication.getAuthorities()
-                .stream()
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "User role not found"
-                ))
-                .getAuthority()
-                .replace("ROLE_", "");
-
-        UUID requesterId = UUID.fromString(authentication.getName());
-
-        OrderResponse response = orderService.getOrder(
-                orderId,
-                requesterId,
-                actorRole
-        );
-
-        return ResponseEntity.ok(response);
+        CurrentUser user = CurrentUser.of(authentication);
+        return ResponseEntity.ok(orderService.getOrder(orderId, user.id(), user.role()));
     }
 }

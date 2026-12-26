@@ -23,15 +23,15 @@ public class RiderRegistrationService {
 
         User user = userRepository.findById(request.userId())
                 .orElseThrow(() ->
-                        new IllegalArgumentException("User not found"));
+                        com.tomato.common.Errors.notFound("User not found"));
 
         if (!"RIDER".equals(user.getRole())) {
-            throw new IllegalArgumentException(
+            throw com.tomato.common.Errors.conflict(
                     "User must have the RIDER role");
         }
 
         if (riderRepository.existsByUserId(user.getId())) {
-            throw new IllegalArgumentException(
+            throw com.tomato.common.Errors.conflict(
                     "Rider profile already exists for this user");
         }
 

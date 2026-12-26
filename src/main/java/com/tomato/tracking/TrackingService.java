@@ -1,100 +1,91 @@
 package com.tomato.tracking;
 
-import com.tomato.assignment.OrderAssignment;
-import com.tomato.assignment.OrderAssignmentRepository;
+import com.tomato.common.Errors;
 import com.tomato.order.Order;
+import com.tomato.order.OrderAccess;
 import com.tomato.order.OrderRepository;
-
-import org.springframework.data.geo.Point;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.security.access.AccessDeniedException;
+import com.tomato.rider.RiderLocationService;
+import com.tomato.rider.RiderPosition;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.List;
 import java.util.UUID;
 
 @Service
 public class TrackingService {
 
-    private static final String RIDER_LOCATIONS_KEY = "riders:locations";
-
     private final OrderRepository orderRepository;
-    private final OrderAssignmentRepository assignmentRepository;
-    private final StringRedisTemplate redisTemplate;
+    private final OrderAccess orderAccess;
+    private final RiderLocationService riderLocations;
     private final EtaCalculator etaCalculator;
+    private final JdbcTemplate jdbc;
 
     public TrackingService(
             OrderRepository orderRepository,
-            OrderAssignmentRepository assignmentRepository,
-            StringRedisTemplate redisTemplate,
-            EtaCalculator etaCalculator
+            OrderAccess orderAccess,
+            RiderLocationService riderLocations,
+            EtaCalculator etaCalculator,
+            JdbcTemplate jdbc
     ) {
         this.orderRepository = orderRepository;
-        this.assignmentRepository = assignmentRepository;
-        this.redisTemplate = redisTemplate;
+        this.orderAccess = orderAccess;
+        this.riderLocations = riderLocations;
         this.etaCalculator = etaCalculator;
+        this.jdbc = jdbc;
     }
 
     @Transactional(readOnly = true)
-    public TrackingResponse getTracking(
-            UUID orderId,
-            UUID requesterId,
-            String actorRole
-    ) {
+    public void requireAccess(UUID orderId, UUID userId, String role) {
         Order order = orderRepository.findById(orderId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException("Order not found"));
+                .orElseThrow(() -> Errors.notFound("Order not found"));
+        orderAccess.requireView(order, userId, role);
+    }
 
-        boolean isOwner = order.getCustomerId().equals(requesterId);
-        boolean isAdmin = "ADMIN".equals(actorRole);
+    public TrackingSnapshot loadSnapshot(UUID orderId) {
+        return jdbc.query("""
+                SELECT o.id, o.status, a.rider_id, s.latitude, s.longitude,
+                       o.delivery_latitude, o.delivery_longitude,
+                       (SELECT max(e.created_at) FROM order_events e
+                         WHERE e.order_id = o.id AND e.status = 'ACCEPTED') AS accepted_at
+                FROM orders o
+                JOIN restaurants s ON s.id = o.restaurant_id
+                LEFT JOIN order_assignments a ON a.order_id = o.id AND a.released_at IS NULL
+                WHERE o.id = ?
+                """, (rs, row) -> new TrackingSnapshot(
+                rs.getObject("id", UUID.class),
+                rs.getString("status"),
+                rs.getObject("rider_id", UUID.class),
+                rs.getDouble("latitude"),
+                rs.getDouble("longitude"),
+                rs.getDouble("delivery_latitude"),
+                rs.getDouble("delivery_longitude"),
+                rs.getObject("accepted_at", OffsetDateTime.class)
+        ), orderId).stream().findFirst()
+                .orElseThrow(() -> Errors.notFound("Order not found"));
+    }
 
-        if (!isOwner && !isAdmin) {
-            throw new AccessDeniedException(
-                    "You are not allowed to track this order"
-            );
-        }
+    public RiderPosition findPosition(TrackingSnapshot snapshot) {
+        return snapshot.riderId() == null
+                ? null
+                : riderLocations.findOnline(snapshot.riderId()).orElse(null);
+    }
 
-        UUID riderId = null;
-        Double riderLatitude = null;
-        Double riderLongitude = null;
-
-        OrderAssignment assignment = assignmentRepository
-                .findFirstByOrderIdAndReleasedAtIsNullOrderByAssignedAtDesc(
-                        orderId
-                )
-                .orElse(null);
-
-        if (assignment != null) {
-            riderId = assignment.getRider().getId();
-
-            List<Point> positions = redisTemplate.opsForGeo().position(
-                    RIDER_LOCATIONS_KEY,
-                    riderId.toString()
-            );
-
-            if (positions != null && !positions.isEmpty()
-                    && positions.get(0) != null) {
-                Point position = positions.get(0);
-                riderLongitude = position.getX();
-                riderLatitude = position.getY();
-            }
-        }
-
+    public TrackingResponse describe(TrackingSnapshot order, RiderPosition rider) {
+        Integer etaSeconds = etaCalculator.estimateSeconds(order, rider, Instant.now());
         return new TrackingResponse(
-                order.getId(),
-                order.getStatus(),
-                riderId,
-                riderLatitude,
-                riderLongitude,
-                order.getDeliveryLatitude(),
-                order.getDeliveryLongitude(),
-                etaCalculator.estimateMinutes(
-                        riderLatitude, riderLongitude,
-                        order.getDeliveryLatitude(), order.getDeliveryLongitude()
-                ),
+                order.orderId(),
+                order.status(),
+                rider == null ? null : new TrackingResponse.RiderPoint(
+                        rider.riderId(), rider.latitude(), rider.longitude(),
+                        Instant.ofEpochMilli(rider.seenAtMillis()).atOffset(ZoneOffset.UTC)),
+                order.deliveryLatitude(),
+                order.deliveryLongitude(),
+                etaSeconds == null ? null : (int) Math.ceil(etaSeconds / 60.0),
+                etaSeconds,
                 OffsetDateTime.now(ZoneOffset.UTC)
         );
     }

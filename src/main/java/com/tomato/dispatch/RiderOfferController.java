@@ -1,60 +1,73 @@
 package com.tomato.dispatch;
 
-import com.tomato.rider.Rider;
-import com.tomato.rider.RiderRepository;
-
-import org.springframework.http.ResponseEntity;
+import com.tomato.rider.RiderAccess;
 import org.springframework.security.core.Authentication;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 @RestController
-@RequestMapping("/api/riders")
+@RequestMapping("/api/riders/{id}/offers")
 public class RiderOfferController {
 
-    private final RiderRepository riderRepository;
-    private final RiderOfferRepository riderOfferRepository;
+    private final RiderAccess riderAccess;
+    private final DispatchRepository repository;
+    private final OfferAcceptanceService acceptanceService;
 
     public RiderOfferController(
-            RiderRepository riderRepository,
-            RiderOfferRepository riderOfferRepository
+            RiderAccess riderAccess,
+            DispatchRepository repository,
+            OfferAcceptanceService acceptanceService
     ) {
-        this.riderRepository = riderRepository;
-        this.riderOfferRepository = riderOfferRepository;
+        this.riderAccess = riderAccess;
+        this.repository = repository;
+        this.acceptanceService = acceptanceService;
     }
 
-    @GetMapping("/{id}/offers")
-    public ResponseEntity<?> getOffers(
-            @PathVariable UUID id,
+    @GetMapping
+    public Map<String, List<RiderOfferResponse>> getOffers(
+            @PathVariable("id") UUID id,
             Authentication authentication
     ) {
-        UUID authenticatedUserId =
-                UUID.fromString(authentication.getName());
+        riderAccess.requireSelfOrAdmin(id, authentication);
+        return Map.of("offers", repository.findOpenOffers(id));
+    }
 
-        Rider rider = riderRepository.findById(id)
-                .orElseThrow(() ->
-                        new IllegalArgumentException("Rider not found"));
+    @PostMapping("/{offerId}/accept")
+    public Map<String, Object> accept(
+            @PathVariable("id") UUID id,
+            @PathVariable("offerId") UUID offerId,
+            Authentication authentication
+    ) {
+        riderAccess.requireSelfOrAdmin(id, authentication);
+        UUID orderId = acceptanceService.accept(id, offerId);
+        return Map.of(
+                "message", "Order offer accepted successfully",
+                "rider_id", id,
+                "offer_id", offerId,
+                "order_id", orderId
+        );
+    }
 
-        boolean isAdmin = authentication.getAuthorities().stream()
-                .anyMatch(authority ->
-                        authority.getAuthority().equals("ROLE_ADMIN"));
-
-        if (!isAdmin
-                && !rider.getUser().getId().equals(authenticatedUserId)) {
-            return ResponseEntity.status(403)
-                    .body(Map.of("message", "Access denied"));
-        }
-
-        List<RiderOfferResponse> offers =
-                riderOfferRepository
-                        .findByRiderIdAndStatus(id, "PENDING")
-                        .stream()
-                        .map(RiderOfferResponse::from)
-                        .toList();
-
-        return ResponseEntity.ok(Map.of("offers", offers));
+    @PostMapping("/{offerId}/decline")
+    public Map<String, Object> decline(
+            @PathVariable("id") UUID id,
+            @PathVariable("offerId") UUID offerId,
+            Authentication authentication
+    ) {
+        riderAccess.requireSelfOrAdmin(id, authentication);
+        UUID orderId = acceptanceService.decline(id, offerId);
+        return Map.of(
+                "message", "Order offer declined",
+                "rider_id", id,
+                "offer_id", offerId,
+                "order_id", orderId
+        );
     }
 }

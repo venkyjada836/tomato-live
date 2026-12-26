@@ -1,10 +1,16 @@
-
 package com.tomato.payment;
 
-import tools.jackson.databind.json.JsonMapper;
+import com.tomato.common.Errors;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/payments")
@@ -24,43 +30,23 @@ public class PaymentWebhookController {
         this.jsonMapper = jsonMapper;
     }
 
+    /** The body is taken as raw bytes because the signature covers exactly those bytes. */
     @PostMapping("/webhook")
-    public ResponseEntity<String> handleWebhook(
-            @RequestHeader(value = "X-Signature", required = false)
-            String signature,
-            @RequestBody String rawBody
+    public Map<String, Object> handleWebhook(
+            @RequestHeader(value = "X-Signature", required = false) String signature,
+            @RequestBody byte[] rawBody
     ) {
-
         if (!signatureVerifier.isValid(signature, rawBody)) {
-            return ResponseEntity
-                    .status(HttpStatus.UNAUTHORIZED)
-                    .body("Invalid webhook signature");
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Invalid webhook signature");
         }
 
-        final PaymentWebhookRequest request;
-
+        PaymentWebhookRequest request;
         try {
-            request = jsonMapper.readValue(
-                    rawBody,
-                    PaymentWebhookRequest.class
-            );
+            request = jsonMapper.readValue(rawBody, PaymentWebhookRequest.class);
         } catch (Exception exception) {
-            return ResponseEntity
-                    .badRequest()
-                    .body("Invalid webhook request");
+            throw Errors.badRequest("Malformed webhook body");
         }
-
-        try {
-            paymentService.processSuccessfulPayment(request);
-
-            return ResponseEntity.ok(
-                    "Payment webhook processed"
-            );
-
-        } catch (IllegalArgumentException exception) {
-            return ResponseEntity
-                    .badRequest()
-                    .body(exception.getMessage());
-        }
+        return Map.of("received", true, "result", paymentService.process(request));
     }
 }

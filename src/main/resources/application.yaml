@@ -4,9 +4,11 @@ spring:
 
   datasource:
     url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/tomato_live}
-    username: tomato
-    password: tomato_dev_password
+    username: ${DB_USERNAME:tomato}
+    password: ${DB_PASSWORD:tomato_dev_password}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
 
   jpa:
     hibernate:
@@ -14,23 +16,34 @@ spring:
     open-in-view: false
     properties:
       hibernate:
-        format_sql: true
         jdbc:
           time_zone: UTC
 
   data:
     redis:
-      host: localhost
-      port: 6379
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      ssl:
+        enabled: ${REDIS_SSL:false}
 
   rabbitmq:
-    host: localhost
-    port: 5672
-    username: tomato
-    password: tomato_dev_password
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:tomato}
+    password: ${RABBITMQ_PASSWORD:tomato_dev_password}
+    virtual-host: ${RABBITMQ_VHOST:/}
+    ssl:
+      enabled: ${RABBITMQ_SSL:false}
+
+  task:
+    scheduling:
+      pool:
+        size: 4
 
 server:
-  port: 8080
+  port: ${PORT:8080}
+  forward-headers-strategy: native
 
 management:
   endpoints:
@@ -43,11 +56,37 @@ app:
     secret: ${JWT_SECRET}
     expiration: 86400000
 
+  # Test actors are off unless the deployment turns them on.
   evaluation:
-    enabled: ${EVALUATION_ENABLED:true}
+    enabled: ${EVALUATION_ENABLED:false}
 
   payment:
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:whsec_aiopen_r2_test}
+
+  # Optional first admin, created at startup when both are set.
+  admin:
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
+
+  # Creates the README test logins when set. The password is public by design.
+  demo:
+    password: ${DEMO_PASSWORD:}
+
+  dispatch:
+    radius-km: ${DISPATCH_RADIUS_KM:5}
+    max-radius-km: ${DISPATCH_MAX_RADIUS_KM:8}
+    offer-timeout-seconds: ${DISPATCH_OFFER_TIMEOUT_SECONDS:30}
+
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    per-minute: ${RATE_LIMIT_PER_MINUTE:3000}
+    auth-per-minute: ${RATE_LIMIT_AUTH_PER_MINUTE:120}
+
+  # Without a key, support answers come from the built-in rules over the same tools.
+  ai:
+    api-key: ${ANTHROPIC_API_KEY:}
+    model: ${AI_MODEL:claude-haiku-5-5}
+    base-url: ${AI_BASE_URL:https://api.anthropic.com}
 
 springdoc:
   swagger-ui:

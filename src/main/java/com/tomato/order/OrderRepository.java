@@ -17,6 +17,8 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
             String idempotencyKey
     );
 
+    Optional<Order> findFirstByCustomerIdOrderByCreatedAtDesc(UUID customerId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM Order o WHERE o.id = :orderId")
     Optional<Order> findByIdForUpdate(

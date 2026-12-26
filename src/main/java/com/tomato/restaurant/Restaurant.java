@@ -17,6 +17,9 @@ public class Restaurant {
     @Id
     private UUID id;
 
+    @Column(name = "owner_user_id")
+    private UUID ownerUserId;
+
     @Column(nullable = false)
     private String name;
 
@@ -49,6 +52,14 @@ public class Restaurant {
 
     public void setId(UUID id) {
         this.id = id;
+    }
+
+    public UUID getOwnerUserId() {
+        return ownerUserId;
+    }
+
+    public void setOwnerUserId(UUID ownerUserId) {
+        this.ownerUserId = ownerUserId;
     }
 
     public String getName() {

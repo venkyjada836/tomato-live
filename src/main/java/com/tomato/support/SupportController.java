@@ -1,12 +1,12 @@
 package com.tomato.support;
 
+import com.tomato.security.CurrentUser;
 import jakarta.validation.Valid;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/support")
@@ -24,12 +24,9 @@ public class SupportController {
             Authentication authentication
     ) {
 
-        UUID customerId = UUID.fromString(
-                authentication.getName()
-        );
 
         SupportResponse response =
-                supportService.answer(customerId, request);
+                supportService.answer(CurrentUser.of(authentication), request);
 
         return ResponseEntity.ok(response);
     }

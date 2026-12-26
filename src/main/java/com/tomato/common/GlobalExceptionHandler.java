@@ -1,6 +1,13 @@
 
 package com.tomato.common;
 
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.ServletRequestBindingException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 import jakarta.servlet.http.HttpServletRequest;
 
 import org.slf4j.Logger;
@@ -121,6 +128,47 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler({
+            HttpMessageNotReadableException.class,
+            MethodArgumentTypeMismatchException.class,
+            ServletRequestBindingException.class
+    })
+    public ResponseEntity<ApiError> handleUnreadable(
+            Exception exception,
+            HttpServletRequest request
+    ) {
+        String message = "Malformed request body";
+        if (exception instanceof MethodArgumentTypeMismatchException mismatch) {
+            message = "Invalid value for '" + mismatch.getName() + "'";
+        } else if (exception instanceof MissingRequestHeaderException missing) {
+            message = missing.getHeaderName() + " header is required";
+        } else if (exception instanceof ServletRequestBindingException) {
+            message = "A required request value is missing";
+        }
+        return buildResponse(HttpStatus.BAD_REQUEST, message, request, Map.of());
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiError> handleNoRoute(
+            NoResourceFoundException exception,
+            HttpServletRequest request
+    ) {
+        return buildResponse(HttpStatus.NOT_FOUND, "No such endpoint", request, Map.of());
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiError> handleMediaType(
+            HttpMediaTypeNotSupportedException exception,
+            HttpServletRequest request
+    ) {
+        return buildResponse(
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "Send the request body as application/json",
+                request,
+                Map.of()
+        );
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleGeneral(
             Exception exception,
@@ -155,6 +203,10 @@ public class GlobalExceptionHandler {
                 validationErrors
         );
 
-        return ResponseEntity.status(status).body(body);
+        // An explicit type keeps errors readable on the SSE endpoint, whose
+        // clients send "Accept: text/event-stream".
+        return ResponseEntity.status(status)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
     }
 }

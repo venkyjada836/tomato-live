@@ -1,88 +1,164 @@
-# Tomato Live — Order Dispatch and Tracking Backend
+# Tomato Live
 
-Spring Boot 4 / Java 21 backend for customer orders, payment webhooks, rider dispatch, and live tracking.
+Order dispatch and live tracking backend. Java 21, Spring Boot, PostgreSQL, Redis, RabbitMQ.
 
-## Requirements
+## Run it
 
-- Java 21
-- Docker Desktop with Compose
-- Git (for source control)
+Everything in Docker:
 
-## Run locally
+```bash
+cp .env.example .env      # then set JWT_SECRET (32+ characters)
+docker compose --profile app up --build
+```
 
-1. Start PostgreSQL, Redis, and RabbitMQ:
+Or only the services in Docker and the app from source:
 
-   ```powershell
-   docker compose up -d
-   ```
+```powershell
+docker compose up -d postgres redis rabbitmq
+$env:JWT_SECRET = "any-private-string-of-32-characters-or-more"
+$env:EVALUATION_ENABLED = "true"
+.\mvnw.cmd spring-boot:run
+```
 
-2. Set the required JWT secret in PowerShell (keep it out of source control):
+- API: `http://localhost:8080`
+- OpenAPI docs: `/docs`
+- Health: `/actuator/health`
 
-   ```powershell
-   $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
-   $env:Path = "$env:JAVA_HOME\bin;$env:Path"
-   $env:JWT_SECRET = [Environment]::GetEnvironmentVariable("JWT_SECRET", "User")
-   ```
+## Test it
 
-3. Run the tests and application:
-
-   ```powershell
-   .\mvnw.cmd clean test
-   .\mvnw.cmd spring-boot:run
-   ```
-
-The API listens on `http://localhost:8080`. OpenAPI UI is at `/docs`; health is at `/actuator/health`.
-
-## Infrastructure configuration
-
-The defaults match `compose.yaml`. For deployment, set environment variables rather than changing source:
-
-| Variable | Purpose |
+| Command | What it does |
 |---|---|
-| `DATABASE_URL` | JDBC PostgreSQL URL |
-| `DB_USERNAME`, `DB_PASSWORD` | PostgreSQL credentials |
-| `REDIS_HOST`, `REDIS_PORT` | Redis connection |
-| `RABBITMQ_HOST`, `RABBITMQ_PORT` | RabbitMQ connection |
-| `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD` | RabbitMQ credentials |
-| `JWT_SECRET` | Strong private JWT signing secret |
-| `PAYMENT_WEBHOOK_SECRET` | Payment provider webhook signing secret |
-| `EVALUATION_ENABLED` | Set `false` in production to disable evaluation actor creation |
+| `./mvnw test` | Unit tests. Needs nothing else running. |
+| `./mvnw verify` | Also runs the integration and race tests. Needs the three services. |
+| `node simulator/simulate.mjs` | 200 orders and 100 moving riders against a running app (Node 18+). |
 
-Do not commit `.env` files, credentials, JWT secrets, or payment webhook secrets.
+The simulator uses the public API only. It fails if an order goes to two riders or a rider goes over
+capacity, and it prints how long orders waited for a rider. Set `BASE_URL` to test a deployment.
 
-## Main API routes
+CI (`.github/workflows/ci.yml`) runs `verify` on every push.
 
-- `POST /api/auth/register`
-- `POST /api/auth/login`
-- `POST /api/orders` — requires `Idempotency-Key`
-- `GET /api/orders/{orderId}`
-- `POST /api/orders/{orderId}/status`
-- `GET /api/orders/{orderId}/track` — Server-Sent Events
-- `POST /api/payments/webhook` — HMAC-SHA256 signed webhook
-- `POST /api/support/ask`
-- `POST /api/eval/actors` — evaluation-only; disable outside evaluation
+## Test logins
 
-## Dispatch and tracking behavior
+Created at startup when `DEMO_PASSWORD` is set (it is in `.env.example`). Log in with `POST /api/auth/login`.
 
-- Rider location is stored in Redis GEO.
-- Dispatch eligibility uses the 5 km search radius and a 60-second rider freshness window.
-- Rider offers expire after 30 seconds; the expiry scheduler marks them expired and attempts dispatch to another eligible rider.
-- Tracking emits updates every five seconds.
-- Tracking ETA is an estimate based on the latest rider GPS coordinate, an approximate road-distance multiplier, and an assumed average speed of 25 km/h. It is not a navigation-provider ETA and should be treated as indicative.
+| Role | Email | Password |
+|---|---|---|
+| Customer | `customer@tomato.demo` | `tomato-demo-2026` |
+| Restaurant | `restaurant@tomato.demo` | `tomato-demo-2026` |
+| Rider | `rider@tomato.demo` | `tomato-demo-2026` |
 
-## Support endpoint status
+The reply has the `token`, and `profileId`: the restaurant or rider id used in API paths. The admin login is
+set with `ADMIN_EMAIL` and `ADMIN_PASSWORD` and is not published here.
 
-`/api/support/ask` currently performs an authenticated, customer-owned order lookup and returns a deterministic explanation derived from the stored order status. It does **not** yet integrate an external LLM or perform model-driven tool calling. Configure and implement an approved AI provider before describing this endpoint as an AI-powered assistant.
+## Feature status
 
-## Test coverage added in this revision
+| | Feature | Status | Where |
+|---|---|---|---|
+| M1 | JWT auth, four roles, validation, one error format | Done | `auth`, `security`, `common` |
+| M2 | Order state machine, cancellation, idempotent create | Done | `order` |
+| M3 | Rider pings in Redis GEO, offline after 60 seconds | Done | `rider` |
+| M4 | Queue-driven dispatch, 30-second offers, safe in parallel | Done | `dispatch` |
+| M5 | Live tracking over SSE with a changing ETA | Done | `tracking` |
+| M6 | Signed, idempotent payment webhook | Done | `payment` |
+| M7 | Support answers through tools, delay reasons for ops | Done. The Claude-written replies were tested against a mock provider only | `support`, `ops` |
+| G1 | Integration tests for dispatch races | Done | `src/test/.../TomatoLiveIT.java` |
+| G2 | Simulator: 200 orders, 100 moving riders | Done | `simulator/simulate.mjs` |
+| Bonus | Batching, surge radius, rate limiting | Done | `dispatch`, `ratelimit` |
 
-- Webhook signature accepts a valid current HMAC.
-- Webhook signature rejects forged signatures.
-- Webhook signature rejects timestamps outside the 300-second tolerance.
-- ETA calculator handles normal, nearby, missing, and invalid coordinates.
+Limits: refunds are only marked, not sent; the ETA is an estimate, not a route; there is no frontend.
 
-Run with `.\mvnw.cmd clean test`.
+Simulator run on a laptop, 26 December 2026: 200 of 200 orders delivered, median 822 ms from READY to
+accepted, 95th percentile 1607 ms, no order with two riders and no rider over capacity.
 
-## Deployment notes
+How it works inside: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-The application requires reachable PostgreSQL, Redis, and RabbitMQ services. Configure all connection variables and secrets in the hosting provider's environment settings. The service must be deployed with a public HTTPS URL for external evaluation. The local Compose file is for development and is not itself a public deployment.
+## Behaviour
+
+### Orders
+
+`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`
+
+- `ACCEPTED` needs a successful payment (409 otherwise).
+- Customers and the restaurant can cancel until `READY`. After that only an admin can, until pickup.
+- Cancelling a paid order sets `paymentStatus` to `REFUND_PENDING`. No refund is sent anywhere.
+- Repeating an `Idempotency-Key` returns the first order. Using it for a different order gives 409.
+
+### ETA
+
+An estimate, not a navigation route: straight-line distance × 1.3 at 25 km/h, through the restaurant when
+the food is not collected yet, plus typical cooking and handover times.
+
+## API
+
+Send `Authorization: Bearer <token>`. Every error has the same shape:
+`{timestamp, status, error, message, path, validationErrors}`.
+
+| Route | Who |
+|---|---|
+| `POST /api/auth/register`, `POST /api/auth/login` | Anyone. `role` is `CUSTOMER` (default), `RESTAURANT` (needs `latitude`, `longitude`) or `RIDER` |
+| `POST /api/orders` with `Idempotency-Key` | Customer |
+| `GET /api/orders/{id}`, `GET /api/orders/{id}/track` | The order's customer, restaurant or rider, or an admin |
+| `POST /api/orders/{id}/status` with `{"status"}` | Depends on the status |
+| `POST /api/riders/{id}/location` with `{"latitude","longitude"}` or `{"lat","lng"}` | That rider |
+| `GET /api/riders/{id}` | That rider: online, load, position |
+| `GET /api/riders/{id}/offers`, `POST .../offers/{offerId}/accept` or `/decline` | That rider |
+| `POST /api/payments/webhook` | Payment provider, signed |
+| `POST /api/support/ask` with `{"question","order_id"?}` | Customer. Without an id it means the latest order |
+| `GET /api/ops/delays`, `GET /api/ops/orders/{id}/delay` | Admin |
+| `POST /api/eval/actors` | Test hook, only with `EVALUATION_ENABLED=true` |
+
+Create an order:
+
+```json
+{"restaurantId": "…", "total": 250.00, "deliveryLatitude": 12.97, "deliveryLongitude": 77.59}
+```
+
+### Live tracking
+
+`GET /api/orders/{id}/track` is a Server-Sent Events stream. It sends an event at once, then on every rider
+ping and status change, and closes when the order is delivered or cancelled. Browsers' `EventSource` cannot
+set headers, so this route also accepts `?access_token=<token>`.
+
+```
+event:tracking
+data:{"orderId":"…","status":"PICKED_UP","rider":{"id":"…","lat":12.97,"lng":77.59,"seen_at":"…"},"eta_minutes":7,"eta_seconds":402,…}
+```
+
+### AI support
+
+Answers are built from three tools that read the database: order status, live tracking and delay reason.
+With `ANTHROPIC_API_KEY` set, Claude calls the tools and writes the reply. Without a key, or if the call
+fails, fixed wording is used over the same tools (`"source": "rules"`).
+
+`status` and `delay_reason` in the response always come from the database. A model reply that claims a
+different status is thrown away. That check matches common phrasings, so it is a safeguard, not a proof.
+
+Delay reasons: `AWAITING_PAYMENT`, `RESTAURANT_SLOW_TO_ACCEPT`, `KITCHEN_SLOW`, `NO_RIDER_AVAILABLE`,
+`RIDER_SLOW_TO_PICK_UP`, `SLOW_IN_TRANSIT`, `RIDER_OFFLINE`, `CANCELLED`, `NONE`.
+
+## Configuration
+
+| Variable | Default | Notes |
+|---|---|---|
+| `JWT_SECRET` | none, required | 32+ characters |
+| `EVALUATION_ENABLED` | `false` | **Set to `true` on the deployment the automated tests use** |
+| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | The value the tests sign with. Use a private one for real payments |
+| `PORT` | `8080` | |
+| `DATABASE_URL` | local compose | Must start with `jdbc:postgresql://` |
+| `DB_USERNAME`, `DB_PASSWORD`, `DB_POOL_SIZE` | local compose, 20 | |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_SSL` | local compose | |
+| `RABBITMQ_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD`, `_VHOST`, `_SSL` | local compose | |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | Creates the first admin at startup |
+| `DEMO_PASSWORD` | none | Creates the test logins above |
+| `ANTHROPIC_API_KEY`, `AI_MODEL` | none, `claude-haiku-5-5` | AI-written support answers |
+| `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_AUTH_PER_MINUTE` | 3000, 120 | Per user (or IP when signed out); login and registration per IP |
+| `DISPATCH_RADIUS_KM`, `DISPATCH_MAX_RADIUS_KM`, `DISPATCH_OFFER_TIMEOUT_SECONDS` | 5, 8, 30 | |
+
+Do not commit `.env` files or secrets.
+
+## AI usage log
+
+| Date | Tool | Used for | Checked by |
+|---|---|---|---|
+| 26 Dec 2026 | Claude | Reviewed the existing Spring Boot project against the brief. Rewrote dispatch, offers, order rules, payments, tracking and error handling. Added delay reasons, support tools, rate limiting, migration V3, tests, simulator, Docker, CI and docs | `mvnw verify` (29 tests) and the simulator, both run locally by the author |
+| 26 Dec 2026 | Claude | Fixed startup on machines set to the `Asia/Calcutta` time zone | `mvnw verify` |

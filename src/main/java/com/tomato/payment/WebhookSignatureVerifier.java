@@ -19,6 +19,11 @@ public class WebhookSignatureVerifier {
     private static final long MAX_TIMESTAMP_DIFFERENCE_SECONDS = 300;
 
     public boolean isValid(String signatureHeader, String rawBody) {
+        return isValid(signatureHeader,
+                rawBody == null ? null : rawBody.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public boolean isValid(String signatureHeader, byte[] rawBody) {
 
         try {
             if (signatureHeader == null || rawBody == null) {
@@ -54,8 +59,6 @@ public class WebhookSignatureVerifier {
                 return false;
             }
 
-            String signedPayload = timestamp + "." + rawBody;
-
             Mac mac = Mac.getInstance("HmacSHA256");
 
             SecretKeySpec secretKey = new SecretKeySpec(
@@ -65,9 +68,8 @@ public class WebhookSignatureVerifier {
 
             mac.init(secretKey);
 
-            byte[] expectedSignature = mac.doFinal(
-                    signedPayload.getBytes(StandardCharsets.UTF_8)
-            );
+            mac.update((timestamp + ".").getBytes(StandardCharsets.UTF_8));
+            byte[] expectedSignature = mac.doFinal(rawBody);
 
             byte[] actualSignature =
                     java.util.HexFormat.of().parseHex(receivedSignature);

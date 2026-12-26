@@ -65,7 +65,7 @@ public class EvaluationController {
         int customerCount = getCount(request, "customers");
 
         int capacity = request.containsKey("rider_capacity")
-                ? ((Number) request.get("rider_capacity")).intValue()
+                ? getCount(request, "rider_capacity")
                 : 2;
 
         if (capacity < 1 || capacity > 20) {
@@ -88,11 +88,14 @@ public class EvaluationController {
             }
         }
 
-        if (latitude < -90 || latitude > 90
+        if (latitude < -85 || latitude > 85
                 || longitude < -180 || longitude > 180) {
             throw new IllegalArgumentException(
                     "Invalid latitude or longitude");
         }
+
+        // Hashed once: these actors use tokens and never log in with a password.
+        String passwordHash = passwordEncoder.encode(UUID.randomUUID().toString());
 
         Map<String, Object> result = new LinkedHashMap<>();
 
@@ -102,17 +105,18 @@ public class EvaluationController {
 
         // Create customers
         for (int i = 0; i < customerCount; i++) {
-            User user = createUser("CUSTOMER");
+            User user = createUser("CUSTOMER", passwordHash);
             customers.add(actorResponse(user));
         }
 
         // Create restaurants and their login users
         for (int i = 0; i < restaurantCount; i++) {
 
-            User user = createUser("RESTAURANT");
+            User user = createUser("RESTAURANT", passwordHash);
 
             Restaurant restaurant = new Restaurant();
             restaurant.setId(UUID.randomUUID());
+            restaurant.setOwnerUserId(user.getId());
             restaurant.setName("Evaluation Restaurant " + (i + 1));
             restaurant.setLatitude(latitude);
             restaurant.setLongitude(longitude);
@@ -131,7 +135,7 @@ public class EvaluationController {
         // Create riders and their rider profiles
         for (int i = 0; i < riderCount; i++) {
 
-            User user = createUser("RIDER");
+            User user = createUser("RIDER", passwordHash);
 
             Rider rider = new Rider();
             rider.setUser(user);
@@ -162,18 +166,17 @@ public class EvaluationController {
         return result;
     }
 
-    private User createUser(String role) {
+    private User createUser(String role, String passwordHash) {
 
         String uniqueId = UUID.randomUUID().toString();
 
         User user = new User();
         user.setName("Evaluation " + role);
         user.setEmail(uniqueId + "@tomato-test.local");
-        user.setPasswordHash(
-                passwordEncoder.encode(UUID.randomUUID().toString()));
+        user.setPasswordHash(passwordHash);
         user.setRole(role);
 
-        return userRepository.save(user);
+        return userRepository.saveAndFlush(user);
     }
 
     private Map<String, Object> actorResponse(User user) {
@@ -202,9 +205,9 @@ public class EvaluationController {
 
         int count = number.intValue();
 
-        if (count < 0 || count > 200) {
+        if (count < 0 || count > 1000) {
             throw new IllegalArgumentException(
-                    key + " count must be between 0 and 200");
+                    key + " count must be between 0 and 1000");
         }
 
         return count;

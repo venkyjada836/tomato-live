@@ -25,7 +25,7 @@ class WebhookSignatureVerifierTest {
 
     @Test
     void acceptsValidCurrentSignature() throws Exception {
-        String body = "{\\"event\\":\\"payment.succeeded\\"}";
+        String body = "{\"event\":\"payment.succeeded\"}";
         long timestamp = Instant.now().getEpochSecond();
 
         assertTrue(verifier.isValid(header(timestamp, body), body));
@@ -33,7 +33,7 @@ class WebhookSignatureVerifierTest {
 
     @Test
     void rejectsForgedSignature() throws Exception {
-        String body = "{\\"event\\":\\"payment.succeeded\\"}";
+        String body = "{\"event\":\"payment.succeeded\"}";
         long timestamp = Instant.now().getEpochSecond();
 
         assertFalse(verifier.isValid("t=" + timestamp + ",v1=" + "00".repeat(32), body));
@@ -41,7 +41,7 @@ class WebhookSignatureVerifierTest {
 
     @Test
     void rejectsExpiredTimestamp() throws Exception {
-        String body = "{\\"event\\":\\"payment.succeeded\\"}";
+        String body = "{\"event\":\"payment.succeeded\"}";
         long timestamp = Instant.now().getEpochSecond() - 301;
 
         assertFalse(verifier.isValid(header(timestamp, body), body));

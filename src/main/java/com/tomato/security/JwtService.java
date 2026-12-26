@@ -1,6 +1,7 @@
 
 package com.tomato.security;
 
+import java.nio.charset.StandardCharsets;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.io.Decoders;
@@ -22,11 +23,26 @@ public class JwtService {
             @Value("${app.jwt.secret}") String secret,
             @Value("${app.jwt.expiration}") long expiration) {
 
-        this.secretKey = Keys.hmacShaKeyFor(
-                Decoders.BASE64.decode(secret)
-        );
+        this.secretKey = Keys.hmacShaKeyFor(keyBytes(secret));
 
         this.expiration = expiration;
+    }
+
+    /** Accepts a Base64 key, or any plain string of at least 32 characters. */
+    private static byte[] keyBytes(String secret) {
+        try {
+            byte[] decoded = Decoders.BASE64.decode(secret);
+            if (decoded.length >= 32) {
+                return decoded;
+            }
+        } catch (RuntimeException notBase64) {
+            // Fall through to the plain-text form.
+        }
+        byte[] plain = secret.getBytes(StandardCharsets.UTF_8);
+        if (plain.length < 32) {
+            throw new IllegalStateException("JWT_SECRET must be at least 32 characters long");
+        }
+        return plain;
     }
 
     public String generateToken(UUID userId, String email, String role) {

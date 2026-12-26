@@ -1,128 +1,86 @@
-
 package com.tomato.dispatch;
 
-import com.tomato.assignment.OrderAssignment;
-import com.tomato.assignment.OrderAssignmentRepository;
-import com.tomato.order.Order;
-import com.tomato.order.OrderRepository;
-import com.tomato.rider.Rider;
-import com.tomato.rider.RiderRepository;
-
+import com.tomato.common.Errors;
+import com.tomato.dispatch.DispatchRepository.LockedOffer;
+import com.tomato.dispatch.DispatchRepository.OrderForDispatch;
+import com.tomato.order.OrderChangedEvent;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.UUID;
 
 @Service
 public class OfferAcceptanceService {
 
-    private final OrderRepository orderRepository;
-    private final RiderRepository riderRepository;
-    private final RiderOfferRepository riderOfferRepository;
-    private final OrderAssignmentRepository assignmentRepository;
-    private final DispatchJobRepository dispatchJobRepository;
+    private final DispatchRepository repository;
+    private final ApplicationEventPublisher eventPublisher;
 
     public OfferAcceptanceService(
-            OrderRepository orderRepository,
-            RiderRepository riderRepository,
-            RiderOfferRepository riderOfferRepository,
-            OrderAssignmentRepository assignmentRepository,
-            DispatchJobRepository dispatchJobRepository
+            DispatchRepository repository,
+            ApplicationEventPublisher eventPublisher
     ) {
-        this.orderRepository = orderRepository;
-        this.riderRepository = riderRepository;
-        this.riderOfferRepository = riderOfferRepository;
-        this.assignmentRepository = assignmentRepository;
-        this.dispatchJobRepository = dispatchJobRepository;
+        this.repository = repository;
+        this.eventPublisher = eventPublisher;
     }
 
+    /** Returns the order id. Locks are taken in the shared order: order, rider, offer. */
     @Transactional
-    public boolean acceptOffer(UUID riderId, UUID offerId) {
+    public UUID accept(UUID riderId, UUID offerId) {
+        UUID orderId = findOrderId(offerId);
+        OrderForDispatch order = repository.lockOrder(orderId)
+                .orElseThrow(() -> Errors.notFound("Order not found"));
+        var load = repository.lockRider(riderId, true)
+                .orElseThrow(() -> Errors.conflict("Rider is not available"));
+        LockedOffer offer = requireOpenOffer(riderId, offerId);
 
-        RiderOffer offer = riderOfferRepository.findByIdForUpdate(offerId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException("Offer not found"));
-
-        if (!offer.getRider().getId().equals(riderId)) {
-            throw new IllegalArgumentException(
-                    "This offer does not belong to this rider");
+        if (offer.expired()) {
+            // The scheduler closes it and moves the order on within a second.
+            throw new ResponseStatusException(HttpStatus.GONE, "This offer has expired");
+        }
+        if (!"READY".equals(order.status()) || repository.isAssigned(orderId)) {
+            throw Errors.conflict("This order is no longer available");
+        }
+        if (load.active() >= load.capacity()) {
+            throw Errors.conflict("Rider has reached delivery capacity");
         }
 
-        Order order = orderRepository.findByIdForUpdate(
-                offer.getOrder().getId()
-        ).orElseThrow(() ->
-                new IllegalArgumentException("Order not found"));
+        repository.closeOffer(offerId, "ACCEPTED");
+        repository.createAssignment(orderId, riderId);
+        eventPublisher.publishEvent(new OrderChangedEvent(orderId));
+        return orderId;
+    }
 
-        Rider rider = riderRepository.findByIdForUpdate(riderId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException("Rider not found"));
+    /** The rider passes; the order goes to the next rider at once. */
+    @Transactional
+    public UUID decline(UUID riderId, UUID offerId) {
+        UUID orderId = findOrderId(offerId);
+        repository.lockOrder(orderId);
+        requireOpenOffer(riderId, offerId);
+        repository.closeOffer(offerId, "REJECTED");
+        eventPublisher.publishEvent(new OrderReadyEvent(orderId));
+        return orderId;
+    }
 
-        if (!"PENDING".equals(offer.getStatus())) {
-            throw new IllegalArgumentException(
-                    "This offer is no longer pending");
+    private UUID findOrderId(UUID offerId) {
+        return repository.findOfferOrderId(offerId)
+                .orElseThrow(() -> Errors.notFound("Offer not found"));
+    }
+
+    private LockedOffer requireOpenOffer(UUID riderId, UUID offerId) {
+        LockedOffer offer = repository.lockOffer(offerId)
+                .orElseThrow(() -> Errors.notFound("Offer not found"));
+        if (!offer.riderId().equals(riderId)) {
+            throw Errors.forbidden("This offer does not belong to this rider");
         }
-
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-
-        if (offer.getExpiresAt() == null
-                || !offer.getExpiresAt().isAfter(now)) {
-
-            offer.setStatus("EXPIRED");
-            offer.setRespondedAt(now);
-            riderOfferRepository.save(offer);
-            return false;
+        if ("EXPIRED".equals(offer.status())) {
+            throw new ResponseStatusException(HttpStatus.GONE, "This offer has expired");
         }
-
-        if (!"READY".equals(order.getStatus())) {
-            throw new IllegalArgumentException(
-                    "This order is no longer available for dispatch");
+        if (!"PENDING".equals(offer.status())) {
+            throw Errors.conflict("This offer is no longer pending");
         }
-
-        if (!rider.getAvailable()) {
-            throw new IllegalArgumentException("Rider is not available");
-        }
-
-        long activeAssignments =
-                assignmentRepository.countByRiderIdAndReleasedAtIsNull(
-                        riderId);
-
-        if (rider.getCapacity() == null
-                || activeAssignments >= rider.getCapacity()) {
-            throw new IllegalArgumentException(
-                    "Rider has reached delivery capacity");
-        }
-
-        if (assignmentRepository.existsByOrderIdAndReleasedAtIsNull(
-                order.getId())) {
-            throw new IllegalArgumentException(
-                    "Order has already been assigned");
-        }
-
-        offer.setStatus("ACCEPTED");
-        offer.setRespondedAt(now);
-        riderOfferRepository.save(offer);
-
-        OrderAssignment assignment = new OrderAssignment();
-        assignment.setOrder(order);
-        assignment.setRider(rider);
-        assignmentRepository.save(assignment);
-
-        riderOfferRepository.findByOrderIdAndStatus(
-                order.getId(), "PENDING"
-        ).ifPresent(otherOffer -> {
-            otherOffer.setStatus("REJECTED");
-            otherOffer.setRespondedAt(now);
-            riderOfferRepository.save(otherOffer);
-        });
-
-        dispatchJobRepository.findByOrderId(order.getId())
-                .ifPresent(job -> {
-                    job.setStatus("ASSIGNED");
-                    dispatchJobRepository.save(job);
-                });
-
-        return true;
+        return offer;
     }
 }
