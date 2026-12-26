@@ -1,5 +1,7 @@
 # Tomato Live
 
+**Live:** https://54-66-235-195.sslip.io/docs
+
 Order dispatch and live tracking backend. Java 21, Spring Boot, PostgreSQL, Redis, RabbitMQ.
 
 ## Run it
@@ -69,6 +71,8 @@ Limits: refunds are only marked, not sent; the ETA is an estimate, not a route; 
 
 Simulator run on a laptop, 26 December 2026: 200 of 200 orders delivered, median 822 ms from READY to
 accepted, 95th percentile 1607 ms, no order with two riders and no rider over capacity.
+
+The same run against the live server: 200 of 200 delivered, median 1301 ms, 95th percentile 2841 ms.
 
 How it works inside: [ARCHITECTURE.md](ARCHITECTURE.md).
 
