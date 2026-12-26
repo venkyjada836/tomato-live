@@ -136,6 +136,17 @@ different status is thrown away. That check matches common phrasings, so it is a
 Delay reasons: `AWAITING_PAYMENT`, `RESTAURANT_SLOW_TO_ACCEPT`, `KITCHEN_SLOW`, `NO_RIDER_AVAILABLE`,
 `RIDER_SLOW_TO_PICK_UP`, `SLOW_IN_TRANSIT`, `RIDER_OFFLINE`, `CANCELLED`, `NONE`.
 
+## Deploy
+
+On a fresh Ubuntu 24.04 server with ports 80 and 443 open:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/venkyjada836/tomato-live/main/deploy/setup.sh | sudo bash
+```
+
+It installs Docker, creates private secrets on the server, starts all services with HTTPS, and prints the live
+link. Everything restarts by itself after a crash or reboot. Run it again to deploy the newest version.
+
 ## Configuration
 
 | Variable | Default | Notes |

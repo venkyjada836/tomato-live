@@ -1,0 +1,89 @@
+# Single-server deployment. Only Caddy is reachable from the internet.
+name: tomato-prod
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  caddy:
+    <<: *service
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?run deploy/setup.sh}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - app
+
+  app:
+    <<: *service
+    build: ..
+    environment:
+      JAVA_TOOL_OPTIONS: -Xmx512m -XX:+UseSerialGC
+      DATABASE_URL: jdbc:postgresql://postgres:5432/tomato_live
+      DB_USERNAME: tomato
+      DB_PASSWORD: ${DB_PASSWORD:?}
+      REDIS_HOST: redis
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USERNAME: tomato
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?}
+      JWT_SECRET: ${JWT_SECRET:?}
+      EVALUATION_ENABLED: ${EVALUATION_ENABLED:-false}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+
+  postgres:
+    <<: *service
+    image: postgres:16
+    environment:
+      POSTGRES_DB: tomato_live
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato_live"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Redis and RabbitMQ need no volume: riders reappear on their next ping, and
+  # unfinished dispatch jobs are kept in PostgreSQL.
+  redis:
+    <<: *service
+    image: redis:7-alpine
+
+  rabbitmq:
+    <<: *service
+    image: rabbitmq:3-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: tomato
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 15s
+      timeout: 15s
+      retries: 20
+
+volumes:
+  postgres_data:
+  caddy_data:
